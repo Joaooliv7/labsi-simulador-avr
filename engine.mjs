@@ -14,4 +14,26 @@ export class Model{
  advance(){if(this.collided)return;const end=this.cpu.cycles+STEP;while(this.cpu.cycles<end){avrInstruction(this.cpu);this.cpu.tick()}this.integrateOut();const dt=(this.cpu.cycles-this.cy)/HZ;this.cy=this.cpu.cycles;let pwm=this.pwmArea.map(v=>v/(dt*HZ));this.pwmArea=[0,0];this.pwm=pwm;for(let i=0;i<2;i++){let p=pwm[i],target=Math.sign(p)*Math.max(0,Math.abs(p)-.18)*600*(i?0.98:1);this.v[i]+=(target-this.v[i])*(1-Math.exp(-dt/.10));let travel=this.v[i]*dt;this.encoderPos[i]+=Math.abs(travel);while(this.encoderPos[i]>=MM_EDGE){this.encoderPos[i]-=MM_EDGE;this.level[i]=!this.level[i];(i?this.b:this.d).setPin(2,this.level[i]);this.encoder[i]++}}let v=(this.v[0]+this.v[1])/2,omega=(this.v[0]-this.v[1])/130;this.a+=omega*dt;this.x+=v*Math.cos(this.a)*dt;this.y+=v*Math.sin(this.a)*dt;let gap=clearance(this.corners(),this.walls);this.min=Math.min(this.min,gap);if(gap<=.01)this.collided=true;if(!this.trail.length||Math.hypot(this.x-this.trail.at(-1)[0],this.y-this.trail.at(-1)[1])>5){this.trail.push([this.x,this.y]);if(this.trail.length>600)this.trail.shift()}}
  state(){return {time:this.cpu.cycles/HZ,x:this.x,y:this.y,a:this.a,v:this.v,pwm:this.pwm||[0,0],encoder:this.encoder,measures:this.measures,min:Number.isFinite(this.min)?this.min:null,collided:this.collided,serial:this.serial,walls:this.walls,trail:this.trail,outputs:this.outputD,cycles:this.cpu.cycles}}
 }
-if(typeof self!=='undefined'&&typeof self.postMessage==='function'){let model=null,running=false;function loop(){if(!running||!model)return;const end=performance.now()+25;while(performance.now()<end&&!model.collided)model.advance();self.postMessage({type:'state',state:model.state()});if(model.collided)running=false;else setTimeout(loop,0)}self.onmessage=e=>{try{let m=e.data;if(m.type==='start'){model=new Model(m.hex,m.opts);running=true;loop()}if(m.type==='pause')running=false;if(m.type==='resume'&&!running&&model&&!model.collided){running=true;loop()}if(m.type==='step'&&model){for(let i=0;i<20&&!model.collided;i++)model.advance();self.postMessage({type:'state',state:model.state()})}}catch(err){running=false;self.postMessage({type:'error',error:String(err.stack||err)})}}}
+if(typeof self!=='undefined'&&typeof self.postMessage==='function'){
+ let model=null,running=false,speed=.5,lastWall=0,target=0,lastDisplay=0,timer=null;
+ const publish=()=>{lastDisplay=performance.now();self.postMessage({type:'state',state:model.state()})};
+ function loop(){
+  timer=null;if(!running||!model)return;
+  const now=performance.now(),elapsed=Math.min((now-lastWall)/1000,.1);lastWall=now;
+  // Pace existing fixed-cycle model steps against real time; never change HZ or STEP.
+  target=Math.min(target+elapsed*speed,model.cpu.cycles/HZ+.2);
+  const deadline=performance.now()+35;
+  while(model.cpu.cycles/HZ<target&&!model.collided&&performance.now()<deadline)model.advance();
+  if(model.collided){running=false;publish();return}
+  if(now-lastDisplay>=250)publish();
+  timer=setTimeout(loop,5);
+ }
+ function begin(){lastWall=performance.now();target=model.cpu.cycles/HZ;running=true;if(timer!==null)clearTimeout(timer);loop()}
+ self.onmessage=e=>{try{const m=e.data;
+  if(m.type==='start'){if(timer!==null)clearTimeout(timer);model=new Model(m.hex,m.opts);speed=m.speed===1?1:.5;publish();begin()}
+  else if(m.type==='pause'&&running){running=false;if(timer!==null)clearTimeout(timer);timer=null;publish()}
+  else if(m.type==='resume'&&!running&&model&&!model.collided)begin();
+  else if(m.type==='speed'){speed=m.speed===1?1:.5;if(model){target=model.cpu.cycles/HZ;lastWall=performance.now()}}
+  else if(m.type==='step'&&model&&!running){for(let i=0;i<20&&!model.collided;i++)model.advance();publish()}
+ }catch(err){running=false;if(timer!==null)clearTimeout(timer);timer=null;self.postMessage({type:'error',error:String(err.stack||err)})}};
+}
